@@ -61,6 +61,19 @@ impl AudioEncoder {
         }
     }
 
+    /// Pad the final partial AAC frame and release delayed packets.
+    pub fn flush(&mut self, out: &mut dyn FnMut(Packet)) -> Result<()> {
+        let remainder = self.pending.len() % (self.frame_size * CHANNELS);
+        if remainder != 0 {
+            let missing = self.frame_size * CHANNELS - remainder;
+            self.push(&vec![0.0; missing], out)?;
+        }
+        unsafe {
+            check(ff::avcodec_send_frame(self.ctx, ptr::null()), "audio flush")?;
+            drain(self.ctx, self.pkt, out)
+        }
+    }
+
     pub fn params(&self) -> Result<StreamParams> {
         unsafe { StreamParams::from_ctx(self.ctx, &self.title) }
     }

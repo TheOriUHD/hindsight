@@ -5,6 +5,7 @@ const $ = (s) => document.querySelector(s);
 
 let settings = null;
 let status = null;
+let manualPending = false;
 
 const codecName = (enc) => {
   if (!enc) return "";
@@ -21,15 +22,20 @@ async function refresh() {
     $("#po-state-text").textContent = "Not running";
     $("#po-meta").textContent = "Start Hindsight from the Start menu.";
     document.body.classList.add("err");
-    $("#po-save").disabled = $("#po-toggle").disabled = true;
+    $("#po-save").disabled = $("#po-toggle").disabled = $("#po-manual").disabled = true;
     return;
   }
   document.body.classList.toggle("on", status.recording);
   document.body.classList.toggle("err", !!status.error);
-  $("#po-save").disabled = !status.recording;
-  $("#po-toggle").disabled = false;
+  $("#po-save").disabled = !status.recording || !!status.manual_recording;
+  $("#po-toggle").disabled = !!status.manual_recording;
+  $("#po-manual").disabled = manualPending;
+  $("#po-manual").textContent = status.manual_recording ? "Stop manual recording" : "Start manual recording";
   $("#po-toggle").textContent = status.enabled ? "Pause" : "Resume";
-  if (status.error) {
+  if (status.manual_recording) {
+    $("#po-state-text").textContent = "Recording to disk";
+    $("#po-meta").textContent = status.error || `${Math.floor(status.manual_seconds / 60)}m ${status.manual_seconds % 60}s · replay paused`;
+  } else if (status.error) {
     $("#po-state-text").textContent = "Not recording";
     $("#po-meta").textContent = status.error;
   } else if (!status.enabled) {
@@ -83,6 +89,14 @@ $("#po-save").onclick = async () => {
     $("#po-meta").textContent = String(e);
   }
   b.disabled = false;
+};
+$("#po-manual").onclick = async () => {
+  if (manualPending) return;
+  manualPending = true;
+  $("#po-manual").disabled = true;
+  try { await invoke("toggle_manual"); }
+  catch (e) { $("#po-meta").textContent = String(e); }
+  finally { manualPending = false; await refresh(); }
 };
 $("#po-toggle").onclick = async () => {
   await invoke("set_enabled", { enabled: !status?.enabled }).catch(() => {});

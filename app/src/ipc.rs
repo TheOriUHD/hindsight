@@ -24,6 +24,7 @@ pub enum Request {
     Settings,
     SetSettings { settings: Settings },
     SaveClip,
+    ToggleManual,
     SetEnabled { enabled: bool },
     /// Open (or focus) the full library window; sent by the tray popout.
     OpenUi,

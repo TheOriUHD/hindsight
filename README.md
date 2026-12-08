@@ -7,11 +7,11 @@
 **Instant replay for Windows. Press a key, keep the last minute.**
 
 Hindsight records your screen into a replay buffer on the GPU, all the time, and saves it as an MP4 the moment you press the hotkey.<br>
-No account, no uploads, no overlay injected into your games.
+No account, no automatic uploads, no overlay injected into your games.
 
 <br>
 
-[![Status](https://img.shields.io/badge/status-1.0-E5484D?style=flat-square&labelColor=18191D)](#status)
+[![Status](https://img.shields.io/badge/status-1.2.0-E5484D?style=flat-square&labelColor=18191D)](#status)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%C2%B7%2011-E5484D?style=flat-square&labelColor=18191D)](#requirements)
 [![Encoders](https://img.shields.io/badge/encoders-NVENC%20%C2%B7%20AMF%20%C2%B7%20Media%20Foundation-E5484D?style=flat-square&labelColor=18191D)](#how-it-works)
 [![Codecs](https://img.shields.io/badge/codecs-AV1%20%C2%B7%20HEVC%20%C2%B7%20H.264-E5484D?style=flat-square&labelColor=18191D)](#how-it-works)
@@ -58,8 +58,9 @@ Clipping tools tend to grow accounts, feeds, cloud uploads and an Electron windo
 - **Hotkey anywhere**: a key, a combo or a mouse side button. It works in fullscreen games and never takes the key away from the game.
 - **Confirmation without injection**: a short chime and a small card that slides out of the screen edge. The card is hidden from capture, so it never ends up in a later clip.
 - **Up to 240 fps** at native resolution, or downscaled to 1440p, 1080p or 720p.
-- **Clip length** from 15 seconds to 5 minutes, kept in memory.
+- **Clip length** from 15 seconds to 20 minutes, kept in memory. The main encoded buffer is capped at 4 GB; at high bitrates the available duration can be shorter.
 - **Audio sources**: everything on an output device, or only the apps you pick (the game without Discord or music), plus a microphone. Choose the devices, and keep each source on its own track next to the mix.
+- **Manual recording**: start or stop in the library, tray or configurable hotkey. Encoded video and audio stream directly to disk; replay is suspended and resumes in its previous state when recording stops. Finished recordings appear in your library. Stop before changing capture settings or installing updates. The temporary `.mp4.partial` file is only renamed after finalization; an interrupted recording is not guaranteed recoverable.
 - **Quick save and pause keys**: a second key that saves a shorter clip, and one that pauses or resumes recording.
 - **Auto clips** for Counter-Strike 2, Dota 2 and League of Legends, from each game's official event feed. Kills close together become one clip ("Double kill"), wins too, and deaths if you want them. They're saved silently, with no sound or popup in the middle of a game.
 - **Tray popout**: click the tray icon for status, save, pause and the settings you change most.
@@ -117,7 +118,7 @@ Clipping tools tend to grow accounts, feeds, cloud uploads and an Electron windo
 
 No account and no telemetry. Clips, settings and logs stay on your PC: settings, logs and caches in `%LOCALAPPDATA%\app.hindsight.clips`, clips in the folder you choose.
 
-Hindsight goes online for two things:
+Hindsight goes online for these things:
 
 - **Update checks.** A few times a day it asks `api.hindsighthq.app` for the latest version. Nothing is installed without your click, updates are signature-checked, and you can turn the check off in Settings.
 - **Sharing.** Only when you press Share. The clip, its title and game are uploaded to `clips.hindsighthq.app`, where anyone with the link can watch it. Links last 14 days, and you can remove one sooner.
@@ -128,7 +129,7 @@ Hindsight goes online for two things:
 ## What Hindsight won't do
 
 - **Inject into games.** No hooks, no DLLs, no in-game overlay. That keeps it safe with anti-cheat (Vanguard, Easy Anti-Cheat, BattlEye) and is why the popup can't appear over exclusive-fullscreen games (the chime still plays).
-- **Upload without asking.** Nothing goes online unless you press Share on a clip.
+- **Upload clips without asking.** Your media is uploaded only when you explicitly press Share.
 - **Run a browser next to your game.** The library window is a separate process that exits completely when you close it.
 
 <br>
@@ -136,7 +137,7 @@ Hindsight goes online for two things:
 ## Install
 
 > [!NOTE]
-> Download `Hindsight_1.1.1_x64-setup.exe` from [Releases](https://github.com/TheOriUHD/hindsight/releases/latest). It installs per user, no admin needed. **The installer is not code-signed**, so SmartScreen shows "unknown publisher" (More info › Run anyway).
+> Download `Hindsight_1.2.0_x64-setup.exe` from [Releases](https://github.com/TheOriUHD/hindsight/releases/latest). It installs per user, no admin needed. **The installer is not code-signed**, so SmartScreen shows "unknown publisher" (More info › Run anyway).
 
 Hindsight starts in the tray and opens its window. Press **F8** in a game to save a clip. Closing the window leaves recording running; **Quit Hindsight** in the tray menu stops it.
 
@@ -208,12 +209,12 @@ Official builds are signed for the updater by `scripts\release.ps1`, which needs
 
 ## Status
 
-Version 1.0. It is in daily use on NVIDIA hardware; AMD and Intel paths are implemented but have seen far less testing. Known gaps:
+Version 1.2.0 is in daily use on NVIDIA hardware; AMD and Intel paths are implemented but have seen far less testing. Known gaps:
 
 - Windows Graphics Capture, an option in Settings, can hide the mouse cursor in OpenGL and Vulkan fullscreen games. Desktop Duplication, the default, doesn't.
 - HDR displays are recorded as SDR without tone mapping.
 - Intel GPUs use Media Foundation rather than Quick Sync directly.
-- The replay buffer lives in RAM only; there is no disk-backed buffer for very long clips.
+- Instant replay still lives in RAM; manual recordings go to disk separately. Manual recordings do not have an all-keyframe scrub proxy.
 
 <br>
 

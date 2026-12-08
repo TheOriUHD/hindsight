@@ -87,6 +87,7 @@ function setMeta(rows) {
   dl.replaceChildren();
   for (const [k, v] of rows) dl.append(el("dt", null, k), el("dd", null, v));
 }
+let manualPending = false;
 async function refreshStatus() {
   const rec = $("#rec");
   try {
@@ -97,6 +98,7 @@ async function refreshStatus() {
     setMeta([["", "Start Hindsight from the Start menu"]]);
     $("#save-clip").disabled = true;
     $("#toggle-rec").disabled = true;
+    $("#manual-rec").disabled = true;
     return;
   }
   if (await invoke("report_requested").catch(() => false)) openReport();
@@ -106,11 +108,18 @@ async function refreshStatus() {
   lastClip = status.last_clip;
   if (settings) settings.enabled = status.enabled;
 
-  $("#toggle-rec").disabled = false;
-  $("#toggle-rec").textContent = status.enabled ? "Pause recording" : "Resume recording";
-  $("#save-clip").disabled = !status.recording;
+  $("#toggle-rec").disabled = !!status.manual_recording;
+  $("#toggle-rec").textContent = status.enabled ? "Pause replay" : "Resume replay";
+  $("#save-clip").disabled = !status.recording || !!status.manual_recording;
+  $("#manual-rec").disabled = manualPending;
+  $("#manual-rec").textContent = status.manual_recording ? "Stop manual recording" : "Start manual recording";
   rec.className = "rec" + (status.recording ? " on" : "") + (status.error ? " err" : "");
-  if (status.error) {
+  if (status.manual_recording) {
+    $("#rec-state").textContent = "Manual recording";
+    const seconds = status.manual_seconds || 0;
+    setMeta([["Duration", `${Math.floor(seconds / 60)}m ${seconds % 60}s`], ["Video", `${status.height}p · ${status.fps} fps`], ["Encoder", codecName(status.encoder)], ["Replay", "Paused"]]);
+    if (status.error) $("#rec-meta").append(el("p", "rec-msg", status.error));
+  } else if (status.error) {
     $("#rec-state").textContent = "Not recording";
     setMeta([]);
     $("#rec-meta").append(el("p", "rec-msg", status.error));
@@ -142,6 +151,15 @@ $("#save-clip").addEventListener("click", async () => {
     toast(`Couldn't save clip: ${e}`, { error: true });
   }
   b.disabled = false;
+});
+
+$("#manual-rec").addEventListener("click", async () => {
+  if (manualPending) return;
+  manualPending = true;
+  $("#manual-rec").disabled = true;
+  try { await invoke("toggle_manual"); }
+  catch (e) { toast(String(e), { error: true }); }
+  finally { manualPending = false; await refreshStatus(); }
 });
 
 $("#toggle-rec").addEventListener("click", async () => {
@@ -1027,7 +1045,8 @@ function memHint() {
   const bpp = { balanced: 0.06, high: 0.1, max: 0.16 }[settings.quality];
   const kbps = Math.min(Math.max((w * h * settings.fps * bpp) / 1000, 8000), 300000);
   const mb = (kbps * settings.buffer_secs) / 8 / 1000;
-  $("#mem-hint").textContent = `Kept in memory, at most ${mb < 1000 ? Math.round(mb) + " MB" : (mb / 1000).toFixed(1) + " GB"} with these settings.`;
+  const capped = Math.min(mb, 4000);
+  $("#mem-hint").textContent = `Estimated video buffer: up to ${capped < 1000 ? Math.round(capped) + " MB" : (capped / 1000).toFixed(1) + " GB"}, plus audio, scrub preview and driver overhead. Encoded replay data is capped at 4 GB; high bitrates can shorten the saved duration.`;
 }
 
 let savedTimer;

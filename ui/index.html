@@ -47,7 +47,8 @@
       <div class="rec-state"><span class="dot"></span><span id="rec-state">Starting</span></div>
       <dl class="rec-meta" id="rec-meta"></dl>
       <button class="btn primary block" id="save-clip">Save clip<kbd id="save-key">F8</kbd></button>
-      <button class="btn block" id="toggle-rec">Pause recording</button>
+      <button class="btn block" id="toggle-rec">Pause replay</button>
+      <button class="btn block" id="manual-rec">Start manual recording</button>
     </section>
     <footer class="credit">&copy; 2026 <a href="#" data-url="https://github.com/TheOriUHD">TheOriUHD</a></footer>
   </aside>
@@ -211,6 +212,8 @@
               <option value="120">2 minutes</option>
               <option value="180">3 minutes</option>
               <option value="300">5 minutes</option>
+              <option value="600">10 minutes</option>
+              <option value="1200">20 minutes</option>
             </select>
           </div>
           <div class="row"><div class="lbl">Save clip<small>Keyboard combo or a mouse side button. Works in fullscreen games.</small></div><button type="button" class="btn hotkey" data-hotkey="hotkey" id="hotkey">F8</button></div>
@@ -225,7 +228,8 @@
             </select>
             <button type="button" class="btn hotkey" data-hotkey="quick_hotkey" data-clearable></button>
           </div>
-          <div class="row"><div class="lbl">Pause or resume<small>Stop recording without opening anything.</small></div><button type="button" class="btn hotkey" data-hotkey="pause_hotkey" data-clearable></button></div>
+          <div class="row"><div class="lbl">Pause or resume replay<small>Pause instant replay without opening anything.</small></div><button type="button" class="btn hotkey" data-hotkey="pause_hotkey" data-clearable></button></div>
+          <div class="row"><div class="lbl">Manual recording<small>Start or stop recording to disk; instant replay pauses until finished.</small></div><button type="button" class="btn hotkey" data-hotkey="recording_hotkey" data-clearable></button></div>
           <label class="row toggle"><div class="lbl">Sound on save</div><input type="checkbox" name="save_sound" /><i></i></label>
           <label class="row toggle"><div class="lbl">Popup on save<small>Slides in from the screen edge. Not visible in exclusive fullscreen.</small></div><input type="checkbox" name="save_overlay" /><i></i></label>
         </div>

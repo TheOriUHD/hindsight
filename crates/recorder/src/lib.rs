@@ -6,6 +6,7 @@ mod clock;
 mod feedback;
 pub mod hotkey;
 mod overlay;
+mod manual;
 mod replay;
 mod settings;
 
@@ -26,12 +27,15 @@ pub use settings::{data_dir, CaptureMethod, CodecChoice, DesktopMode, Quality, S
 
 use audio::AudioPipeline;
 use clock::now_100ns;
-use replay::Replay;
+use replay::{Replay, SCRUB_MAX_BYTES};
+use manual::ManualWriter;
 
 #[derive(Clone, Debug, Serialize, Default)]
 pub struct Status {
     pub enabled: bool,
     pub recording: bool,
+    pub manual_recording: bool,
+    pub manual_seconds: u64,
     pub error: Option<String>,
     pub encoder: String,
     pub monitor: String,
@@ -170,6 +174,14 @@ fn encoder_thread(
             Err(e) => fail(e),
         }
     }
+    // Finish delayed encoded frames before closing a disk recording.
+    if let Err(e) = enc.flush(&mut |p| out.push(p)) {
+        fail(e);
+    }
+    let mut replay = replay.lock().unwrap();
+    for p in out.drain(..) {
+        replay.push(p);
+    }
 }
 
 struct Session {
@@ -190,10 +202,14 @@ struct Session {
     status: Status,
     clip_us: i64,
     origin: i64,
+    manual: Option<ManualWriter>,
 }
 
-impl Drop for Session {
-    fn drop(&mut self) {
+impl Session {
+    fn shutdown_pipeline(&mut self) {
+        if self.capture.is_none() && self.encoder.is_none() && self.audio.is_none() {
+            return;
+        }
         log::info!("stopping capture");
         drop(self.capture.take());
         log::info!("stopping encoder");
@@ -204,13 +220,33 @@ impl Drop for Session {
         if let Some(t) = self.scrub_encoder.take() {
             let _ = t.join();
         }
+        // The mixer intentionally runs about 200 ms behind the capture clock.
+        // Wait for trailing audio after the video stops, then close the queue.
+        if self.manual.is_some() && self.audio.is_some() {
+            std::thread::sleep(Duration::from_millis(220));
+        }
         log::info!("stopping audio");
         drop(self.audio.take());
         log::info!("session stopped");
     }
+
+    fn finish_manual(&mut self) -> Option<Result<PathBuf>> {
+        self.shutdown_pipeline();
+        let manual = self.manual.take()?;
+        self.replay.lock().unwrap().close_manual();
+        Some(manual.finish())
+    }
 }
 
-fn open_session(s: &Settings) -> Result<Session> {
+impl Drop for Session {
+    fn drop(&mut self) {
+        if let Some(Err(e)) = self.finish_manual() {
+            log::error!("recording finalization: {e:#}");
+        }
+    }
+}
+
+fn open_session(s: &Settings, manual_recording: bool) -> Result<Session> {
     let mons = monitors()?;
     let mon = s
         .monitor
@@ -245,6 +281,15 @@ fn open_session(s: &Settings) -> Result<Session> {
         Some(a)
     };
 
+    let params = Arc::new(params);
+    let manual = if manual_recording {
+        let (writer, tx) = ManualWriter::start(&s.output_dir, params.clone())?;
+        replay.lock().unwrap().start_manual(tx, writer.error.clone());
+        Some(writer)
+    } else {
+        None
+    };
+
     let interval = 10_000_000.0 / s.fps as f64;
     let error = Arc::new(Mutex::new(None));
     let dropped = Arc::new(AtomicU64::new(0));
@@ -263,7 +308,7 @@ fn open_session(s: &Settings) -> Result<Session> {
 
     // Scrub proxy: tiny H.264 stream, every frame a keyframe. Optional — if
     // it can't open, clips still save; the player falls back to plain seeking.
-    let scrub_replay = Arc::new(Mutex::new(Replay::new(s.buffer_secs)));
+    let scrub_replay = Arc::new(Mutex::new(Replay::with_limit(s.buffer_secs, SCRUB_MAX_BYTES)));
     let scrub_interval = 10_000_000.0 / SCRUB_FPS as f64;
     let (scrub_tx, scrub_rx) = sync_channel::<(HwFrame, i64)>(2);
     let sh = 360.min(h) & !1;
@@ -276,7 +321,10 @@ fn open_session(s: &Settings) -> Result<Session> {
         max_kbps: 3_000,
         gop: 1,
     };
-    let (scrub_source, scrub_params, scrub_encoder) = match VideoEncoder::new(&gpu, scrub_cfg) {
+    let (scrub_source, scrub_params, scrub_encoder) = if manual_recording {
+        (None, None, None)
+    } else {
+        match VideoEncoder::new(&gpu, scrub_cfg) {
         Ok(senc) => {
             let src = senc.frame_source();
             let params = senc.params().ok().map(Arc::new);
@@ -289,6 +337,7 @@ fn open_session(s: &Settings) -> Result<Session> {
         Err(e) => {
             log::warn!("scrub proxy disabled: {e:#}");
             (None, None, None)
+        }
         }
     };
 
@@ -373,17 +422,18 @@ fn open_session(s: &Settings) -> Result<Session> {
         monitor_handle: mon.handle.0 as isize,
         error,
         dropped,
-        params: Arc::new(params),
+        params,
         status,
         clip_us: s.buffer_secs as i64 * 1_000_000,
         origin,
+        manual,
     })
 }
 
-/// Save, quick save, pause: the order `hotkey` reports them back in.
+/// Save, quick save, pause, manual recording: the order `hotkey` reports them back in.
 fn bindings(s: &Settings) -> Vec<Option<hotkey::Binding>> {
     let main = hotkey::Binding::parse(&s.hotkey).or_else(|_| hotkey::Binding::parse("F8")).ok();
-    vec![main, hotkey::Binding::parse(&s.quick_hotkey).ok(), hotkey::Binding::parse(&s.pause_hotkey).ok()]
+    vec![main, hotkey::Binding::parse(&s.quick_hotkey).ok(), hotkey::Binding::parse(&s.pause_hotkey).ok(), hotkey::Binding::parse(&s.recording_hotkey).ok()]
 }
 
 pub struct Recorder {
@@ -411,7 +461,9 @@ impl Recorder {
             match slot {
                 0 => r.save_clip_async(),
                 1 => r.save_quick_async(),
-                _ => r.toggle_async(),
+                2 => r.toggle_async(),
+                3 => r.toggle_manual_async(),
+                _ => {},
             }
         });
         rec
@@ -426,6 +478,12 @@ impl Recorder {
         // Serialize restarts, but never hold `session` while tearing down or
         // opening one, so status queries stay responsive.
         let _lifecycle = self.lifecycle.lock().unwrap();
+        if !self.session.lock().unwrap().as_ref().is_some_and(|s| s.manual.is_some()) {
+            self.restart_replay_locked();
+        }
+    }
+
+    fn restart_replay_locked(&self) {
         let s = self.settings();
         let old = self.session.lock().unwrap().take();
         drop(old);
@@ -433,7 +491,7 @@ impl Recorder {
             return;
         }
         log::info!("starting session");
-        match open_session(&s) {
+        match open_session(&s, false) {
             Ok(sess) => {
                 *self.session.lock().unwrap() = Some(sess);
                 *self.error.lock().unwrap() = None;
@@ -447,8 +505,66 @@ impl Recorder {
 
     pub fn stop(&self) {
         let _lifecycle = self.lifecycle.lock().unwrap();
+        if let Some(mut session) = self.session.lock().unwrap().take() {
+            if let Some(result) = session.finish_manual() {
+                match result {
+                    Ok(path) => self.recording_saved(path),
+                    Err(e) => log::error!("recording finalization: {e:#}"),
+                }
+            }
+        }
+    }
+
+    fn recording_saved(&self, path: PathBuf) {
+        log::info!("recording saved {}", path.display());
+        *self.last_clip.lock().unwrap() = Some(path.clone());
+        (self.on_clip)(&path);
+    }
+
+    /// Toggle an exclusive disk session. The previous replay preference is
+    /// preserved (including paused replay), and restored on stop/failure.
+    pub fn toggle_manual(&self) -> Result<()> {
+        let _lifecycle = self.lifecycle.lock().unwrap();
         let old = self.session.lock().unwrap().take();
-        drop(old);
+        if let Some(mut session) = old {
+            if session.manual.is_some() {
+                let result = session.finish_manual().expect("manual session");
+                drop(session);
+                self.restart_replay_locked();
+                return match result {
+                    Ok(path) => { self.recording_saved(path); Ok(()) }
+                    Err(e) => {
+                        *self.error.lock().unwrap() = Some(format!("{e:#}"));
+                        Err(e)
+                    }
+                };
+            }
+            drop(session);
+        }
+        let settings = self.settings();
+        match open_session(&settings, true) {
+            Ok(session) => {
+                *self.session.lock().unwrap() = Some(session);
+                *self.error.lock().unwrap() = None;
+                Ok(())
+            }
+            Err(e) => {
+                self.restart_replay_locked();
+                Err(e)
+            }
+        }
+    }
+
+    pub fn toggle_manual_async(self: &Arc<Self>) {
+        let recorder = self.clone();
+        std::thread::spawn(move || {
+            if let Err(e) = recorder.toggle_manual() {
+                log::error!("manual recording: {e:#}");
+                if recorder.settings().save_overlay {
+                    overlay::show(overlay::Kind::Failed, &format!("{e:#}"), 0);
+                }
+            }
+        });
     }
 
     pub fn set_enabled(&self, enabled: bool) -> Result<()> {
@@ -459,8 +575,12 @@ impl Recorder {
 
     /// Persist new settings; restarts capture only if something it uses changed.
     pub fn apply_settings(&self, new: Settings) -> Result<()> {
+        let _lifecycle = self.lifecycle.lock().unwrap();
+        if self.session.lock().unwrap().as_ref().is_some_and(|s| s.manual.is_some()) {
+            anyhow::bail!("Stop the manual recording before changing settings");
+        }
         let new = new.sanitized();
-        for key in [&new.hotkey, &new.quick_hotkey, &new.pause_hotkey] {
+        for key in [&new.hotkey, &new.quick_hotkey, &new.pause_hotkey, &new.recording_hotkey] {
             if !key.is_empty() {
                 hotkey::Binding::parse(key)?;
             }
@@ -480,7 +600,7 @@ impl Recorder {
             || old.separate_tracks != new.separate_tracks
             || self.session.lock().unwrap().is_none();
         if restart {
-            self.start();
+            self.restart_replay_locked();
         }
         Ok(())
     }
@@ -494,11 +614,19 @@ impl Recorder {
                 st.buffered_secs = r.span_secs().min(s.clip_us as f64 / 1e6);
                 st.buffer_mb = r.bytes() as f64 / 1e6;
                 st.error = s.error.lock().unwrap().clone();
+                if let Some(manual) = &s.manual {
+                    st.manual_recording = true;
+                    st.manual_seconds = ((now_100ns() - s.origin).max(0) / 10_000_000) as u64;
+                    st.error = manual.error.lock().unwrap().clone().or(st.error);
+                }
                 st.dropped_frames = s.dropped.load(Ordering::Relaxed);
                 st
             }
             None => Status { error: self.error.lock().unwrap().clone(), ..Default::default() },
         };
+        if st.error.is_none() {
+            st.error = self.error.lock().unwrap().clone();
+        }
         st.last_clip = self.last_clip.lock().unwrap().clone();
         st.enabled = self.settings.lock().unwrap().enabled;
         st
@@ -565,6 +693,7 @@ impl Recorder {
         let (monitor, secs) = {
             let session = self.session.lock().unwrap();
             let s = session.as_ref().context("Recording is paused")?;
+            if s.manual.is_some() { anyhow::bail!("Instant replay is disabled during manual recording"); }
             let r = s.replay.lock().unwrap();
             if r.bytes() == 0 {
                 anyhow::bail!("Nothing recorded yet");
@@ -593,6 +722,7 @@ impl Recorder {
         let (packets, base, params, scrub) = {
             let session = self.session.lock().unwrap();
             let s = session.as_ref().context("Recording stopped while saving")?;
+            if s.manual.is_some() { anyhow::bail!("Instant replay is disabled during manual recording"); }
             let end = (end - s.origin) / 10;
             let clip_us = want_us.map_or(s.clip_us, |w| w.min(s.clip_us));
             let (packets, base) = s.replay.lock().unwrap().snapshot(clip_us, end).context("Nothing recorded yet")?;

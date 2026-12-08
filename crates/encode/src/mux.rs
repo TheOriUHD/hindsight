@@ -21,6 +21,16 @@ impl Mp4Writer {
     /// `packets` is how many packets will be written, used to reserve room for
     /// the index (moov) at the front of the file.
     pub fn create(path: &Path, params: &[&StreamParams], packets: usize) -> Result<Self> {
+        Self::create_inner(path, params, Some(packets))
+    }
+
+    /// An unknown-length recording writes the index at finalization instead of
+    /// guessing a fixed reservation (which can run out on long recordings).
+    pub fn create_streaming(path: &Path, params: &[&StreamParams]) -> Result<Self> {
+        Self::create_inner(path, params, None)
+    }
+
+    fn create_inner(path: &Path, params: &[&StreamParams], packets: Option<usize>) -> Result<Self> {
         let cpath = CString::new(path.to_string_lossy().as_bytes())?;
         unsafe {
             let mut oc = ptr::null_mut();
@@ -46,10 +56,11 @@ impl Mp4Writer {
             // +faststart's second pass, which rewrites the whole file (seconds
             // for a 4K240 clip). ~40 bytes per sample is generous: the index
             // stores a size, offset, timing and sync entry per packet.
-            let reserve = (packets * 40 + 256 * 1024).to_string();
-            let reserve = CString::new(reserve)?;
             let mut opts = ptr::null_mut();
-            ff::av_dict_set(&mut opts, c"moov_size".as_ptr(), reserve.as_ptr(), 0);
+            if let Some(packets) = packets {
+                let reserve = CString::new((packets * 40 + 256 * 1024).to_string())?;
+                ff::av_dict_set(&mut opts, c"moov_size".as_ptr(), reserve.as_ptr(), 0);
+            }
             let r = ff::avformat_write_header(oc, &mut opts);
             ff::av_dict_free(&mut opts);
             check(r, "avformat_write_header")?;

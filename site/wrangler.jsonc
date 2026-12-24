@@ -1,9 +1,13 @@
 {
-  // Static site: Workers serves the files in public/ directly, no worker code.
+  // Static site: the files in public/. worker.js only redirects http:// and www. to https://hindsighthq.app;
+  // images and fonts skip it.
   "name": "hindsight-site",
+  "main": "worker.js",
   "compatibility_date": "2026-10-01",
   "assets": {
     "directory": "./public",
+    "binding": "ASSETS",
+    "run_worker_first": ["/*", "!/img/*", "!/fonts/*"],
     "not_found_handling": "404-page"
   },
   "routes": [

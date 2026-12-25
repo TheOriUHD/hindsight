@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use hindsight_capture::{monitors, Backend, Capture, GpuDevice};
-use hindsight_encode::{EncoderConfig, HwFrame, Mp4Writer, Packet, StreamParams, VideoEncoder};
+use hindsight_encode::{EncoderConfig, EncoderProgress, HwFrame, Mp4Writer, Packet, StreamParams, VideoEncoder};
 use serde::Serialize;
 
 pub use audio::{list_audio_apps, list_devices, AudioApp, AudioDevice};
@@ -122,6 +122,7 @@ fn encoder_thread(
 ) {
     let mut next_slot = 0i64;
     let mut out: Vec<Packet> = Vec::new();
+    let progress = enc.progress();
     let fail = |e: anyhow::Error| {
         let mut err = error.lock().unwrap();
         if err.is_none() {
@@ -167,10 +168,29 @@ fn encoder_thread(
         match r {
             Ok(()) => {}
             Err(e) if e.to_string() == "stop" => break,
+            // Failed before it got going: this encoder doesn't work here at
+            // all, so there is no use in feeding it. It isn't reported as an
+            // error either. When it is the session's video encoder, the
+            // recorder replaces the session with one that uses another
+            // (`Recorder::replace_dead_encoder`); the scrub proxy is optional.
+            Err(e) if progress.never_started() && progress.trusted() => {
+                log::warn!("{} failed before producing video: {e:#}", progress.encoder_name());
+                return;
+            }
+            Err(e) if progress.never_started() => fail(e.context(no_encoder_left(progress.encoder_name()))),
             Err(e) => fail(e),
         }
     }
 }
+
+/// The error for an encoder that doesn't work when it is the last resort.
+fn no_encoder_left(encoder: &str) -> String {
+    format!("{encoder} is not producing any video, and there is no other encoder to switch to")
+}
+
+/// How long stopping a session waits for the thread of an encoder that
+/// hasn't started working. Its driver may never return from the call it is in.
+const DEAD_ENCODER_WAIT: Duration = Duration::from_secs(1);
 
 struct Session {
     capture: Option<Capture>,
@@ -185,6 +205,8 @@ struct Session {
     scrub_params: Option<Arc<StreamParams>>,
     monitor_handle: isize,
     error: Arc<Mutex<Option<String>>>,
+    /// What the video encoder has produced, for `Recorder::replace_dead_encoder`.
+    encoder_progress: Arc<EncoderProgress>,
     dropped: Arc<AtomicU64>,
     params: Arc<Vec<StreamParams>>,
     status: Status,
@@ -199,7 +221,19 @@ impl Drop for Session {
         log::info!("stopping encoder");
         self.encoder_stop.store(true, Ordering::Relaxed);
         if let Some(t) = self.encoder.take() {
-            let _ = t.join();
+            // An encoder that hasn't started working may be stuck in its
+            // driver for good. Don't wait for that one: left behind, its
+            // thread ends by itself if the driver ever lets go.
+            let waiting = Instant::now();
+            let unproven = || !self.encoder_progress.started();
+            while unproven() && !t.is_finished() && waiting.elapsed() < DEAD_ENCODER_WAIT {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            if unproven() && !t.is_finished() {
+                log::warn!("{} is not responding; leaving it behind", self.encoder_progress.encoder_name());
+            } else {
+                let _ = t.join();
+            }
         }
         if let Some(t) = self.scrub_encoder.take() {
             let _ = t.join();
@@ -253,6 +287,7 @@ fn open_session(s: &Settings) -> Result<Session> {
     let (tx, rx) = sync_channel::<(HwFrame, i64)>(4);
     let source = enc.frame_source();
     let encoder_stop = Arc::new(AtomicBool::new(false));
+    let encoder_progress = enc.progress();
     let encoder = {
         let (replay, error, stop) = (replay.clone(), error.clone(), encoder_stop.clone());
         let margin = ((s.fps as f64 * 0.03).ceil() as i64).max(2);
@@ -372,6 +407,7 @@ fn open_session(s: &Settings) -> Result<Session> {
         scrub_params,
         monitor_handle: mon.handle.0 as isize,
         error,
+        encoder_progress,
         dropped,
         params: Arc::new(params),
         status,
@@ -414,6 +450,14 @@ impl Recorder {
                 _ => r.toggle_async(),
             }
         });
+        // Watches the encoder from outside its thread, which may be stuck in
+        // the very call that isn't delivering.
+        let weak: Weak<Recorder> = Arc::downgrade(&rec);
+        let _ = std::thread::Builder::new().name("encoder-watch".into()).spawn(move || loop {
+            std::thread::sleep(Duration::from_millis(500));
+            let Some(r) = weak.upgrade() else { return };
+            r.replace_dead_encoder();
+        });
         rec
     }
 
@@ -426,6 +470,44 @@ impl Recorder {
         // Serialize restarts, but never hold `session` while tearing down or
         // opening one, so status queries stay responsive.
         let _lifecycle = self.lifecycle.lock().unwrap();
+        self.restart_locked();
+    }
+
+    /// The current session's video encoder, if it opened fine and then never
+    /// worked.
+    fn dead_encoder(&self) -> Option<Arc<EncoderProgress>> {
+        let session = self.session.lock().unwrap();
+        session.as_ref().map(|s| s.encoder_progress.clone()).filter(|p| p.never_started())
+    }
+
+    /// Called by the watch thread. Some drivers offer an encoder that opens
+    /// and then doesn't work; recording with it would silently record
+    /// nothing. Mark it, so that it is tried last from now on, and start over
+    /// with the next one in line.
+    fn replace_dead_encoder(&self) {
+        if self.dead_encoder().is_none() {
+            return;
+        }
+        let _lifecycle = self.lifecycle.lock().unwrap();
+        // The session may have been replaced or stopped while this waited.
+        let Some(encoder) = self.dead_encoder() else { return };
+        if encoder.trusted() {
+            log::warn!("{} is not producing video; switching to another encoder", encoder.encoder_name());
+            encoder.distrust();
+            self.restart_locked();
+        } else if let Some(s) = &*self.session.lock().unwrap() {
+            // Already the last resort. Say so, unless the encoder failed and
+            // has said so itself.
+            let mut err = s.error.lock().unwrap();
+            if err.is_none() {
+                let msg = no_encoder_left(encoder.encoder_name());
+                log::error!("video encode: {msg}");
+                *err = Some(msg);
+            }
+        }
+    }
+
+    fn restart_locked(&self) {
         let s = self.settings();
         let old = self.session.lock().unwrap().take();
         drop(old);

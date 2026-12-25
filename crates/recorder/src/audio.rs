@@ -648,6 +648,18 @@ impl AudioPipeline {
                     }
                 }
             }
+            for (i, enc) in encoders.iter_mut().enumerate() {
+                if let Err(e) = enc.flush(&mut |mut p| {
+                    p.stream = i + 1;
+                    pending.push(p);
+                }) {
+                    log::error!("audio flush: {e:#}");
+                }
+            }
+            let mut r = replay.lock().unwrap();
+            for p in pending.drain(..) {
+                r.push(p);
+            }
         })?;
         Ok((Self { stop, thread: Some(thread) }, params))
     }

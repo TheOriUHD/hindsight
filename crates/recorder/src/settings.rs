@@ -63,6 +63,8 @@ pub struct Settings {
     pub quick_secs: u32,
     /// Pauses or resumes recording; empty = off.
     pub pause_hotkey: String,
+    /// Start/stop manual disk recording; empty = off.
+    pub recording_hotkey: String,
     pub desktop_audio: bool,
     pub microphone: bool,
     /// Output device for desktop audio; None = Windows default.
@@ -107,6 +109,7 @@ impl Default for Settings {
             quick_hotkey: String::new(),
             quick_secs: 15,
             pause_hotkey: String::new(),
+            recording_hotkey: String::new(),
             desktop_audio: true,
             microphone: false,
             output_device: None,
@@ -150,7 +153,7 @@ impl Settings {
 
     pub fn sanitized(mut self) -> Self {
         self.fps = self.fps.clamp(24, 360);
-        self.buffer_secs = self.buffer_secs.clamp(5, 600);
+        self.buffer_secs = self.buffer_secs.clamp(5, 1200);
         self.quick_secs = self.quick_secs.clamp(5, self.buffer_secs);
         self
     }
@@ -214,4 +217,20 @@ impl Settings {
 /// installer owns %LOCALAPPDATA%\Hindsight, so user data stays out of it).
 pub fn data_dir() -> PathBuf {
     dirs::data_local_dir().unwrap_or_else(|| PathBuf::from(".")).join("app.hindsight.clips")
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn long_replay_lengths_are_supported_and_bounded() {
+        for secs in [600, 1200] {
+            assert_eq!(Settings { buffer_secs: secs, ..Default::default() }.sanitized().buffer_secs, secs);
+        }
+        let s = Settings { buffer_secs: 2000, quick_secs: 2000, ..Default::default() }.sanitized();
+        assert_eq!(s.buffer_secs, 1200);
+        assert_eq!(s.quick_secs, 1200);
+    }
 }

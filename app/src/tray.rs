@@ -62,16 +62,19 @@ pub fn open_ui(handle: &AppHandle) {
 }
 
 fn menu(handle: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
-    let s = handle.state::<State>().recorder.settings();
-    let save = MenuItem::with_id(handle, "save", format!("Save clip ({})", s.hotkey), s.enabled, None::<&str>)?;
-    let toggle = MenuItem::with_id(handle, "toggle", if s.enabled { "Pause recording" } else { "Resume recording" }, true, None::<&str>)?;
+    let recorder = handle.state::<State>().recorder.clone();
+    let s = recorder.settings();
+    let manual = recorder.status().manual_recording;
+    let save = MenuItem::with_id(handle, "save", format!("Save clip ({})", s.hotkey), s.enabled && !manual, None::<&str>)?;
+    let toggle = MenuItem::with_id(handle, "toggle", if s.enabled { "Pause recording" } else { "Resume recording" }, !manual, None::<&str>)?;
+    let manual = MenuItem::with_id(handle, "manual", if manual { "Stop manual recording" } else { "Start manual recording" }, true, None::<&str>)?;
     let open = MenuItem::with_id(handle, "open", "Open Hindsight", true, None::<&str>)?;
     let folder = MenuItem::with_id(handle, "folder", "Open clips folder", true, None::<&str>)?;
     let report = MenuItem::with_id(handle, "report", "Report a problem…", true, None::<&str>)?;
     let quit = MenuItem::with_id(handle, "quit", "Quit Hindsight", true, None::<&str>)?;
     let sep = PredefinedMenuItem::separator(handle)?;
     let sep2 = PredefinedMenuItem::separator(handle)?;
-    let menu = Menu::with_items(handle, &[&open, &sep, &save, &toggle, &folder, &sep2, &report, &quit])?;
+    let menu = Menu::with_items(handle, &[&open, &sep, &save, &toggle, &manual, &folder, &sep2, &report, &quit])?;
     if let Some(v) = handle.state::<State>().update.lock().unwrap().clone() {
         menu.insert(&MenuItem::with_id(handle, "open", format!("Update to {v}…"), true, None::<&str>)?, 0)?;
     }
@@ -87,7 +90,9 @@ fn refresh(handle: &AppHandle) {
                 let _ = tray.set_menu(Some(m));
             }
             let st = h.state::<State>().recorder.status();
-            let tip = if st.recording {
+            let tip = if st.manual_recording {
+                "Hindsight — manual recording to disk".into()
+            } else if st.recording {
                 format!("Hindsight — recording {}p{}", st.height, st.fps)
             } else if st.error.is_some() {
                 "Hindsight — not recording (open for details)".into()
@@ -105,6 +110,9 @@ fn handle_ipc(handle: &AppHandle, req: Request) -> anyhow::Result<serde_json::Va
         Request::Status => serde_json::to_value(rec.status())?,
         Request::Settings => serde_json::to_value(rec.settings())?,
         Request::SetSettings { settings } => {
+            if rec.status().manual_recording {
+                anyhow::bail!("Stop the manual recording before changing settings");
+            }
             if rec.settings().start_with_windows != settings.start_with_windows {
                 system::set_autostart(settings.start_with_windows)?;
             }
@@ -115,6 +123,12 @@ fn handle_ipc(handle: &AppHandle, req: Request) -> anyhow::Result<serde_json::Va
             json!(null)
         }
         Request::SaveClip => serde_json::to_value(rec.save_clip()?)?,
+        Request::ToggleManual => {
+            let result = rec.toggle_manual();
+            refresh(handle);
+            result?;
+            json!(null)
+        }
         Request::SetEnabled { enabled } => {
             rec.set_enabled(enabled)?;
             refresh(handle);
@@ -178,6 +192,13 @@ pub fn run(autostarted: bool) {
                     let rec = handle.state::<State>().recorder.clone();
                     match ev.id().as_ref() {
                         "save" => rec.save_clip_async(),
+                        "manual" => {
+                            let h = handle.clone();
+                            std::thread::spawn(move || {
+                                if let Err(e) = rec.toggle_manual() { log::error!("manual recording: {e:#}"); }
+                                refresh(&h);
+                            });
+                        }
                         "toggle" => {
                             let on = !rec.settings().enabled;
                             let h = handle.clone();
@@ -224,6 +245,20 @@ pub fn run(autostarted: bool) {
 
             let h = handle.clone();
             std::thread::spawn(move || watch_for_updates(h));
+
+            let h = handle.clone();
+            let rec = recorder.clone();
+            std::thread::spawn(move || {
+                let mut last = false;
+                loop {
+                    std::thread::sleep(Duration::from_secs(1));
+                    let manual = rec.status().manual_recording;
+                    if manual != last {
+                        last = manual;
+                        refresh(&h);
+                    }
+                }
+            });
 
             crate::events::start(&recorder);
 

@@ -70,6 +70,12 @@ async fn set_enabled(enabled: bool) -> Res<()> {
 }
 
 #[tauri::command]
+async fn toggle_manual() -> Res<()> {
+    tauri::async_runtime::spawn_blocking(|| rpc::<Value>(Request::ToggleManual).map(|_| ()))
+        .await.map_err(err)?
+}
+
+#[tauri::command]
 async fn save_clip() -> Res<PathBuf> {
     tauri::async_runtime::spawn_blocking(|| rpc(Request::SaveClip)).await.map_err(err)?
 }
@@ -213,6 +219,10 @@ async fn check_update(handle: AppHandle) -> Res<Option<UpdateInfo>> {
 /// Hindsight, updates it and starts it again.
 #[tauri::command]
 async fn install_update(handle: AppHandle) -> Res<()> {
+    let status = rpc::<Value>(Request::Status)?;
+    if status["manual_recording"].as_bool().unwrap_or(false) {
+        return Err("Stop the manual recording before installing an update".into());
+    }
     let Some(update) = updater(&handle)?.check().await.map_err(err)? else { return Ok(()) };
     let h = handle.clone();
     let mut done = 0u64;
@@ -375,7 +385,7 @@ fn close_popout(handle: AppHandle) {
 }
 
 const POPOUT_W: f64 = 340.0;
-const POPOUT_H: f64 = 430.0;
+const POPOUT_H: f64 = 470.0;
 
 /// Place the popout above the tray icon, inside the work area of its monitor.
 fn place_popout(window: &tauri::WebviewWindow, x: f64, y: f64) -> tauri::Result<()> {
@@ -475,6 +485,7 @@ pub fn run(mode: Mode) {
             set_settings,
             set_enabled,
             save_clip,
+            toggle_manual,
             monitors,
             list_clips,
             delete_clip,

@@ -29,16 +29,11 @@
     <button class="btn primary" id="po-save">Save clip<kbd id="po-key">F8</kbd></button>
     <button class="btn" id="po-toggle">Pause</button>
   </div>
+  <div class="po-actions"><button class="btn" id="po-manual">Start manual recording</button></div>
 
   <form class="po-settings" id="po-form" autocomplete="off">
     <div class="po-row"><span>Clip length</span>
-      <div class="seg">
-        <label><input type="radio" name="buffer_secs" value="15" /><span>15s</span></label>
-        <label><input type="radio" name="buffer_secs" value="30" /><span>30s</span></label>
-        <label><input type="radio" name="buffer_secs" value="60" /><span>1m</span></label>
-        <label><input type="radio" name="buffer_secs" value="120" /><span>2m</span></label>
-        <label><input type="radio" name="buffer_secs" value="300" /><span>5m</span></label>
-      </div>
+      <select name="buffer_secs"><option value="15">15s</option><option value="30">30s</option><option value="45">45s</option><option value="60">1m</option><option value="90">90s</option><option value="120">2m</option><option value="180">3m</option><option value="300">5m</option><option value="600">10m</option><option value="1200">20m</option></select>
     </div>
     <div class="po-row"><span>Frame rate</span>
       <div class="seg">
